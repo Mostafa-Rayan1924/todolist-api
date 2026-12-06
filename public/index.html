@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>TODO API tester</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 16px 64px;
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #f6f7f9;
+    color: #1b1f24;
+  }
+  main { max-width: 620px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .hint { margin: 0 0 20px; color: #5b6472; font-size: 14px; }
+  .card {
+    background: #fff;
+    border: 1px solid #e3e6ea;
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #5b6472; margin-bottom: 6px; }
+  .row { display: flex; gap: 8px; }
+  .row + .row { margin-top: 8px; }
+  input, select, button { font: inherit; }
+  input[type="text"], input[type="email"], input[type="password"],
+  input[type="search"], input[type="date"], select {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 11px;
+    border: 1px solid #d3d8df;
+    border-radius: 8px;
+    background: #fff;
+    color: inherit;
+  }
+  button {
+    padding: 9px 14px;
+    border: 0;
+    border-radius: 8px;
+    background: #1b6ef3;
+    color: #fff;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.ghost { background: #eef1f5; color: #1b1f24; }
+  ul { list-style: none; margin: 14px 0 0; padding: 0; }
+  li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 0;
+    border-top: 1px solid #eef0f3;
+  }
+  li:first-child { border-top: 0; }
+  li .text { flex: 1; min-width: 0; }
+  li .title { font-weight: 600; overflow-wrap: anywhere; }
+  li .title.done { text-decoration: line-through; color: #8a929e; font-weight: 500; }
+  li .meta { font-size: 13px; color: #5b6472; overflow-wrap: anywhere; }
+  li .delete { background: none; color: #c02b2b; padding: 4px 6px; }
+  .status { margin: 10px 0 0; font-size: 14px; color: #5b6472; min-height: 20px; }
+  .status.error { color: #c02b2b; }
+  .empty { padding: 14px 0 4px; color: #5b6472; font-size: 14px; }
+  .who { font-size: 14px; color: #5b6472; overflow-wrap: anywhere; }
+  .hidden { display: none !important; }
+  @media (max-width: 520px) {
+    #list-card .row { flex-wrap: wrap; }
+    #list-card .row input[type="search"] { flex: 1 1 100%; }
+  }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tabs button { background: #eef1f5; color: #1b1f24; }
+  .tabs button.active { background: #1b6ef3; color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TODO API tester</h1>
+  <p class="hint">A tiny page that uses the same API your own app would use. No build step, no framework.</p>
+
+  <section class="card" id="account-card">
+    <div id="logged-out">
+      <div class="tabs">
+        <button type="button" id="tab-login" class="active">Log in</button>
+        <button type="button" id="tab-register">Create account</button>
+      </div>
+
+      <form id="auth-form">
+        <label for="email">Email</label>
+        <div class="row">
+          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        </div>
+        <div class="row">
+          <input id="password" type="password" autocomplete="current-password" placeholder="password" required>
+          <button type="submit" id="auth-submit">Log in</button>
+        </div>
+      </form>
+      <p class="status" id="auth-status"></p>
+    </div>
+
+    <div id="logged-in" class="hidden">
+      <div class="row">
+        <p class="who" id="who"></p>
+        <button type="button" class="ghost" id="logout">Log out</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card hidden" id="add-card">
+    <h2>New todo</h2>
+    <form id="add-form">
+      <div class="row">
+        <input id="title" type="text" maxlength="200" placeholder="What needs doing?" required>
+        <button type="submit">Add</button>
+      </div>
+      <div class="row">
+        <input id="notes" type="text" maxlength="2000" placeholder="Notes (optional)">
+        <input id="due" type="date" title="Due date (optional)">
+      </div>
+    </form>
+  </section>
+
+  <section class="card hidden" id="list-card">
+    <h2>Your todos</h2>
+    <div class="row">
+      <input id="search" type="search" placeholder="Search title or notes">
+      <select id="filter">
+        <option value="">All</option>
+        <option value="false">Open</option>
+        <option value="true">Done</option>
+      </select>
+      <button id="refresh" class="ghost" type="button">Refresh</button>
+    </div>
+    <ul id="list"></ul>
+    <p class="status" id="status"></p>
+  </section>
+</main>
+
+<script>
+  const TOKEN_KEY = 'todo-token';
+  const USER_KEY = 'todo-user';
+  const $ = (id) => document.getElementById(id);
+
+  let token = localStorage.getItem(TOKEN_KEY) || '';
+  let user = null;
+  let mode = 'login'; // or 'register'
+
+  // --- the one place that talks to the API ---------------------------------
+
+  async function api(path, options = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+
+    const response = await fetch('/api' + path, { ...options, headers });
+    if (response.status === 204) return null;
+
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(body.error || 'HTTP ' + response.status);
+      error.status = response.status;
+      throw error;
+    }
+    return body;
+  }
+
+  // --- screens -------------------------------------------------------------
+
+  function showLoggedOut(message) {
+    token = '';
+    user = null;
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    setMode('login'); // come back to the log-in tab, not "create account"
+
+    $('logged-out').classList.remove('hidden');
+    $('logged-in').classList.add('hidden');
+    $('add-card').classList.add('hidden');
+    $('list-card').classList.add('hidden');
+
+    if (message) setAuthStatus(message, true);
+  }
+
+  function showLoggedIn() {
+    $('logged-out').classList.add('hidden');
+    $('logged-in').classList.remove('hidden');
+    $('add-card').classList.remove('hidden');
+    $('list-card').classList.remove('hidden');
+    $('who').textContent = 'Signed in as ' + user.email;
+    $('auth-status').textContent = '';
+    load();
+  }
+
+  function setAuthStatus(text, isError = false) {
+    const box = $('auth-status');
+    box.textContent = text;
+    box.classList.toggle('error', isError);
+  }
+
+  function setStatus(text, isError = false) {
+    const box = $('status');
+    box.textContent = text;
+    box.classList.toggle('error', isError);
+  }
+
+  function startSession(data) {
+    token = data.token;
+    user = data.user;
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    showLoggedIn();
+  }
+
+  // --- todo list -----------------------------------------------------------
+
+  function render(todos) {
+    const list = $('list');
+    list.innerHTML = '';
+
+    if (todos.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'Nothing here yet.';
+      list.append(empty);
+      return;
+    }
+
+    for (const todo of todos) {
+      const item = document.createElement('li');
+
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = todo.done;
+      box.title = 'Mark as done';
+      box.addEventListener('change', () => toggle(todo, box.checked));
+
+      const text = document.createElement('div');
+      text.className = 'text';
+
+      const title = document.createElement('div');
+      title.className = 'title' + (todo.done ? ' done' : '');
+      title.textContent = todo.title;
+      text.append(title);
+
+      const meta = [];
+      if (todo.notes) meta.push(todo.notes);
+      if (todo.due_date) meta.push('due ' + todo.due_date);
+
+      if (meta.length) {
+        const metaLine = document.createElement('div');
+        metaLine.className = 'meta';
+        metaLine.textContent = meta.join(' · ');
+        text.append(metaLine);
+      }
+
+      const remove = document.createElement('button');
+      remove.className = 'delete';
+      remove.type = 'button';
+      remove.textContent = 'Delete';
+      remove.addEventListener('click', () => destroy(todo));
+
+      item.append(box, text, remove);
+      list.append(item);
+    }
+  }
+
+  async function load() {
+    if (!token) return;
+
+    const params = new URLSearchParams();
+    if ($('search').value.trim()) params.set('q', $('search').value.trim());
+    if ($('filter').value) params.set('done', $('filter').value);
+
+    const query = params.toString();
+
+    try {
+      const todos = await api('/todos' + (query ? '?' + query : ''));
+      render(todos);
+      setStatus(todos.length + ' todo' + (todos.length === 1 ? '' : 's') + '.');
+    } catch (error) {
+      if (error.status === 401) return showLoggedOut('Your session ended. Please log in again.');
+      render([]);
+      setStatus(error.message, true);
+    }
+  }
+
+  async function toggle(todo, done) {
+    try {
+      await api('/todos/' + todo.id, { method: 'PATCH', body: JSON.stringify({ done }) });
+      await load();
+    } catch (error) {
+      if (error.status === 401) return showLoggedOut('Your session ended. Please log in again.');
+      setStatus(error.message, true);
+      await load();
+    }
+  }
+
+  async function destroy(todo) {
+    try {
+      await api('/todos/' + todo.id, { method: 'DELETE' });
+      await load();
+    } catch (error) {
+      if (error.status === 401) return showLoggedOut('Your session ended. Please log in again.');
+      setStatus(error.message, true);
+    }
+  }
+
+  // --- events --------------------------------------------------------------
+
+  $('tab-login').addEventListener('click', () => setMode('login'));
+  $('tab-register').addEventListener('click', () => setMode('register'));
+
+  function setMode(next) {
+    mode = next;
+    $('tab-login').classList.toggle('active', mode === 'login');
+    $('tab-register').classList.toggle('active', mode === 'register');
+    $('auth-submit').textContent = mode === 'login' ? 'Log in' : 'Create account';
+    $('password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+    setAuthStatus('');
+  }
+
+  $('auth-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    setAuthStatus('');
+
+    const body = JSON.stringify({
+      email: $('email').value.trim(),
+      password: $('password').value,
+    });
+
+    try {
+      const data = await api('/auth/' + (mode === 'login' ? 'login' : 'register'), {
+        method: 'POST',
+        body,
+      });
+      $('password').value = '';
+      startSession(data);
+    } catch (error) {
+      setAuthStatus(error.message, true);
+    }
+  });
+
+  $('logout').addEventListener('click', () => {
+    showLoggedOut('Logged out.');
+  });
+
+  $('add-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+
+    const body = { title: $('title').value };
+    if ($('notes').value.trim()) body.notes = $('notes').value.trim();
+    if ($('due').value) body.due_date = $('due').value;
+
+    try {
+      await api('/todos', { method: 'POST', body: JSON.stringify(body) });
+      $('title').value = '';
+      $('notes').value = '';
+      $('due').value = '';
+      await load();
+    } catch (error) {
+      if (error.status === 401) return showLoggedOut('Your session ended. Please log in again.');
+      setStatus(error.message, true);
+    }
+  });
+
+  $('refresh').addEventListener('click', load);
+  $('filter').addEventListener('change', load);
+  $('search').addEventListener('input', () => {
+    clearTimeout(window.searchTimer);
+    window.searchTimer = setTimeout(load, 250);
+  });
+
+  // --- start ---------------------------------------------------------------
+
+  async function boot() {
+    if (!token) return showLoggedOut();
+
+    // The token may have expired while the page was closed, so ask who we are.
+    try {
+      const data = await api('/auth/me');
+      user = data.user;
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+      showLoggedIn();
+    } catch {
+      showLoggedOut('Please log in.');
+    }
+  }
+
+  boot();
+</script>
+</body>
+</html>
